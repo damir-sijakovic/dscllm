@@ -1,0 +1,850 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="X-UA-Compatible" content="ie=edge">
+    <title>DSCLLM DOCS</title>
+  </head>
+<body>
+
+<style>
+        body, .button, .drawer, .string{
+        background:#242424; color: #a0a0a0;
+        font-family: fixed, monaco, monospace; font-size: 18px;
+        padding:8px; margin: 8px;
+    }
+    .button{background:#a0a0a0; color:black; font-weight: 800;} .button:hover{background:#bdbdbd;}
+    .drawer{background:#141414; color:#a0a0a0; }
+</style>
+
+
+<!--BODY-----------------------------------------------------------------78-->
+
+<h3>dscllm v0.1 API</h3>
+
+Tiny LLM (GPT style transformer with a BPE tokenizer) written in C.<br />
+<br />
+main.c - command line program: train / generate<br />
+build.sh - build script<br />
+src/util/util_random.c / .h - random generator<br />
+src/text/text_tokenizer.c / .h - BPE tokenizer<br />
+src/text/text_dataset.c / .h - train / validation batches<br />
+src/model/model_transformer.c / .h - transformer model<br />
+resources/input.txt - small example training text<br />
+<br /><br />
+<!--------------------------------------------------------------------------->
+<b>Quick start</b><br />
+<div class="string" >
+dscllm learns to write text one token (a word or word piece) at a time. <br />
+Give it a plain text file, it trains a tokenizer and a small transformer on it <br />
+and saves both to a model file. Then it continues any prompt in the style of <br />
+that text. Everything runs on the CPU, on all physical cores (OpenMP). <br />
+The only other dependency is libm. <br />
+<br />
+./build.sh <br />
+./build/dscllm train resources/input.txt model.bin 2000 <br />
+./build/dscllm generate model.bin "The fox" 300 0.8 <br />
+<br />
+Keep model.bin outside build/, because build.sh deletes that directory. <br />
+</div>
+
+
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+./build.sh [debug]
+</div>
+<div class="drawer">
+Description: Compiles all modules into the dscllm library and the command<br />
+line program.<br />
+<br />
+./build.sh &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;- optimized build: -O3 -march=native -ffast-math -fopenmp<br />
+./build.sh debug - -O0, AddressSanitizer, debug symbols<br />
+<br />
+Output: <br />
+build/libdscllm.a &nbsp;&nbsp;- static library <br />
+build/libdscllm.so &nbsp;- shared library <br />
+build/include/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;- public headers <br />
+build/dscllm &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;- command line program, linked against libdscllm.a <br />
+<br />
+Note: training at -O0 with AddressSanitizer is many times slower. Use the debug<br />
+build only to check for memory errors.<br />
+<br />
+Note: -march=native means the libraries only run on CPUs like the one that<br />
+built them. Remove it from CFLAGS to build portable libraries.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+Using the library
+</div>
+<div class="drawer">
+Description: Include the module headers and link libdscllm plus libm. The library<br />
+uses OpenMP, so compile and link with -fopenmp.<br />
+<br />
+#include "util/util_random.h" <br />
+#include "text/text_tokenizer.h" <br />
+#include "text/text_dataset.h" <br />
+#include "model/model_transformer.h" <br />
+<br />
+Static: <br />
+gcc -fopenmp -I dscllm/build/include my_program.c dscllm/build/libdscllm.a -lm <br />
+<br />
+Shared: <br />
+gcc -fopenmp -I dscllm/build/include my_program.c -L dscllm/build -ldscllm -lm <br />
+LD_LIBRARY_PATH=dscllm/build ./a.out <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+./build/dscllm train &lt;text_file&gt; &lt;model_file&gt; [steps] [vocab_size]
+</div>
+<div class="drawer">
+Description: Trains a tokenizer and a new model on text_file and saves both<br />
+to model_file. steps defaults to 2000, vocab_size to 512.<br />
+vocab_size 1 gives a character level model.<br />
+<br />
+Every 50 steps it prints the loss, learning rate and gradient norm.<br />
+Every 250 steps it prints the validation loss and a 200 token sample.<br />
+<br />
+Example: <br />
+./build/dscllm train resources/input.txt model.bin 1000 <br />
+<br />
+tokenizer: 369 tokens (45 bytes + 324 merges), 0.0s <br />
+text: 5390 bytes -&gt; 1581 tokens (3.41 bytes per token) <br />
+model: 2 layers, 4 heads, 64 channels, context 64, 127808 parameters <br />
+training for 1000 steps, batch 16, 6 threads <br />
+... <br />
+step &nbsp;&nbsp;999 | loss 0.0511 | lr 3.00e-04 | grad norm 0.254 | 9.2s <br />
+validation loss 6.9345 <br />
+<br />
+Note: loss is how surprised the model is by the next token (lower is better).<br />
+Training loss going down while validation loss goes up means the model is<br />
+memorising the text. Use a bigger text (a few MB). The bundled 5 KB text is<br />
+only enough to test that everything works.<br />
+<br />
+Note: by default one thread per physical CPU core is used. Set<br />
+OMP_NUM_THREADS to choose another number.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+./build/dscllm generate &lt;model_file&gt; [prompt] [length] [temperature]
+</div>
+<div class="drawer">
+Description: Loads model_file and continues prompt with length tokens.<br />
+length defaults to 500, temperature defaults to 0.8.<br />
+An empty prompt starts from a newline.<br />
+<br />
+temperature: 0 always picks the most likely token, 0.5 - 1.0 is a good <br />
+range, higher values give more random text. <br />
+<br />
+Example: <br />
+./build/dscllm generate model.bin "The fox" 200 0.8 <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+Macros (main.c)
+</div>
+<div class="drawer">
+Description: Model size and training settings. Change them and rebuild.<br />
+<br />
+#define DEFAULT_TRAIN_STEPS 2000 <br />
+#define DEFAULT_VOCAB_SIZE 512 &nbsp;// tokenizer target, see ttk_build <br />
+#define BATCH_SIZE 16 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;// sequences per step <br />
+#define CONTEXT_LENGTH 64 &nbsp;&nbsp;&nbsp;&nbsp;// tokens the model can see <br />
+#define EMBEDDING_SIZE 64 &nbsp;&nbsp;&nbsp;&nbsp;// channels <br />
+#define LAYER_COUNT 2 <br />
+#define HEAD_COUNT 4 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;// must divide EMBEDDING_SIZE <br />
+<br />
+#define LEARNING_RATE 3e-3f &nbsp;&nbsp;// peak, after warmup <br />
+#define MINIMUM_LEARNING_RATE 3e-4f // end of cosine decay <br />
+#define WARMUP_STEPS 100 <br />
+#define ADAM_BETA1 0.9f <br />
+#define ADAM_BETA2 0.99f <br />
+#define ADAM_EPSILON 1e-8f <br />
+#define WEIGHT_DECAY 0.01f <br />
+#define GRADIENT_CLIP 1.0f <br />
+<br />
+#define VALIDATION_FRACTION 0.1f // last 10% of the text <br />
+#define VALIDATION_BATCHES 8 <br />
+#define LOG_INTERVAL 50 <br />
+#define EVALUATION_INTERVAL 250 <br />
+#define PREVIEW_LENGTH 200 &nbsp;&nbsp;&nbsp;// tokens <br />
+<br />
+#define DEFAULT_GENERATE_LENGTH 500 // tokens <br />
+#define DEFAULT_TEMPERATURE 0.8f <br />
+#define RANDOM_SEED 1337 <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+Model file format
+</div>
+<div class="drawer">
+Description: Binary file, native byte order.<br />
+<br />
+int &nbsp;&nbsp;magic &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;// TextTokenizer, 0x54435344 "DSCT" <br />
+int &nbsp;&nbsp;version &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;// 1 <br />
+int &nbsp;&nbsp;base_count <br />
+char &nbsp;bytes[base_count] <br />
+int &nbsp;&nbsp;merge_count <br />
+int &nbsp;&nbsp;merges[merge_count][2] &nbsp;&nbsp;// left, right token of each merge <br />
+int &nbsp;&nbsp;magic &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;// ModelTransformer, 0x4D4C4C54 "TLLM" <br />
+int &nbsp;&nbsp;version &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;// 1 <br />
+int &nbsp;&nbsp;vocab_size, context_length, embedding_size, layer_count, head_count <br />
+float parameters[parameter_count] <br />
+<br />
+Note: model files from the character level version are rejected, retrain them.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<br />
+<b>UtilRandom</b>
+<div class="string" >
+Small deterministic pseudo random generator (xorshift64*). <br />
+The same seed always gives the same numbers, so training runs can be repeated. <br />
+Used for weight initialisation, picking batches and sampling text. <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+UtilRandom *urn_create(uint64_t seed);
+</div>
+<div class="drawer">
+Description: Creates a generator. Seed 0 is replaced with a fixed default.<br />
+Returns NULL when out of memory.<br />
+<br />
+Example: <br />
+UtilRandom *random = urn_create(1337); <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+void urn_destroy(UtilRandom *handle);
+</div>
+<div class="drawer">
+Description: Frees the generator. NULL does nothing.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+uint32_t urn_next_u32(UtilRandom *handle);
+</div>
+<div class="drawer">
+Description: Next random 32 bit number.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+float urn_next_float(UtilRandom *handle);
+</div>
+<div class="drawer">
+Description: Uniform float in [0, 1).<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+float urn_next_gaussian(UtilRandom *handle);
+</div>
+<div class="drawer">
+Description: Normal distribution, mean 0, standard deviation 1 (Box-Muller).<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+int urn_next_int(UtilRandom *handle, int upper_bound);
+</div>
+<div class="drawer">
+Description: Uniform integer in [0, upper_bound). Returns 0 when upper_bound &lt;= 0.<br />
+<br />
+Example: <br />
+int dice = urn_next_int(random, 6) + 1; <br />
+</div>
+<!--------------------------------------------------------------------------->
+<br />
+<b>TextTokenizer</b>
+<div class="string" >
+Byte pair encoding (BPE) tokenizer. A token is a small integer the model works <br />
+with. Every distinct byte in the training text starts as one token. Then the <br />
+most frequent pair of neighbouring tokens is merged into a new token, again <br />
+and again, until the vocabulary reaches the requested size: <br />
+<br />
+t h e &nbsp;-&gt; &nbsp;th e &nbsp;-&gt; &nbsp;the &nbsp;-&gt; &nbsp;" the" <br />
+<br />
+Common words become single tokens, so the model sees about 3-4 times more text <br />
+per context than with single characters. Merges stay inside word boundaries: <br />
+a token is an optional leading space plus one word or one run of punctuation, <br />
+a run of spaces, or a run of newlines. <br />
+Bytes that were not in the training text are skipped when encoding. <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+Macros
+</div>
+<div class="drawer">
+#define TTK_MAX_VOCAB_SIZE 2048 // largest vocab_size ttk_build accepts <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+TextTokenizerErrorType / TextTokenizerErrorMessage
+</div>
+<div class="drawer">
+typedef enum { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TTE_NONE = 0, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TTE_EMPTY_TEXT, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TTE_INVALID_ARGUMENT, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TTE_OUT_OF_MEMORY, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TTE_IO, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TTE_BAD_FORMAT, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TTE_END <br />
+} TextTokenizerErrorType; <br />
+<br />
+typedef struct { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TextTokenizerErrorType error_code; <br />
+&nbsp;&nbsp;&nbsp;&nbsp;char error_message[256]; <br />
+} TextTokenizerErrorMessage; <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+TextTokenizer *ttk_create(void);
+</div>
+<div class="drawer">
+Description: Creates an empty tokenizer. Returns NULL when out of memory.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+void ttk_destroy(TextTokenizer *handle);
+</div>
+<div class="drawer">
+Description: Frees the tokenizer. NULL does nothing.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool ttk_build(TextTokenizer *handle, const char *text, size_t length, int vocab_size);
+</div>
+<div class="drawer">
+Description: Learns the vocabulary from text. vocab_size is the target size,<br />
+1 - TTK_MAX_VOCAB_SIZE. Merging stops early when no pair appears at least<br />
+twice, so small texts give a smaller vocabulary.<br />
+A vocab_size at or below the number of distinct bytes gives a plain<br />
+character level tokenizer.<br />
+Fails with TTE_EMPTY_TEXT, TTE_INVALID_ARGUMENT or TTE_OUT_OF_MEMORY.<br />
+<br />
+Note: training costs one pass over the text per merge. 5 MB of text with<br />
+~500 merges takes about 4 seconds.<br />
+<br />
+Example: <br />
+TextTokenizer *tokenizer = ttk_create(); <br />
+ttk_build(tokenizer, text, length, 512); <br />
+printf("%d\n", ttk_get_vocab_size(tokenizer)); <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+int ttk_get_vocab_size(const TextTokenizer *handle);
+</div>
+<div class="drawer">
+Description: Number of tokens in the vocabulary (1 - TTK_MAX_VOCAB_SIZE).<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+int ttk_get_base_count(const TextTokenizer *handle);
+</div>
+<div class="drawer">
+Description: Number of single byte tokens. Tokens from this number up are merges.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+size_t ttk_encode(const TextTokenizer *handle, const char *text, size_t length, int *tokens);
+</div>
+<div class="drawer">
+Description: Converts text to tokens. tokens must have room for length ints<br />
+(never more tokens than bytes). Returns the number of tokens written.<br />
+Merges are applied in the order they were learned, which gives exactly the<br />
+tokens training produced.<br />
+<br />
+Example: <br />
+int tokens[64]; <br />
+size_t count = ttk_encode(tokenizer, "The fox", 7, tokens); <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+const char *ttk_decode(const TextTokenizer *handle, int token, size_t *length);
+</div>
+<div class="drawer">
+Description: Returns the bytes of one token and stores their count in length.<br />
+The bytes are not NUL terminated. The pointer is owned by the handle.<br />
+An invalid token returns "?".<br />
+<br />
+Example: <br />
+for (size_t i = 0; i &lt; count; i++) { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;size_t length; <br />
+&nbsp;&nbsp;&nbsp;&nbsp;const char *bytes = ttk_decode(tokenizer, tokens[i], &amp;length); <br />
+&nbsp;&nbsp;&nbsp;&nbsp;fwrite(bytes, 1, length, stdout); <br />
+} <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool ttk_write(TextTokenizer *handle, FILE *file);
+</div>
+<div class="drawer">
+Description: Writes the vocabulary (bytes and merges) to an open file.<br />
+Fails with TTE_IO.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool ttk_read(TextTokenizer *handle, FILE *file);
+</div>
+<div class="drawer">
+Description: Reads a vocabulary written by ttk_write.<br />
+Fails with TTE_IO, TTE_BAD_FORMAT (also for files from older versions) or<br />
+TTE_OUT_OF_MEMORY.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+const TextTokenizerErrorMessage *ttk_get_error(const TextTokenizer *handle);
+</div>
+<div class="drawer">
+Description: Last error. The pointer is owned by the handle, do not free it.<br />
+<br />
+Example: <br />
+if (!ttk_build(tokenizer, text, length, 512)) <br />
+&nbsp;&nbsp;&nbsp;&nbsp;fprintf(stderr, "error: %s\n", ttk_get_error(tokenizer)-&gt;error_message); <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+TextTokenizerErrorType ttk_get_error_code(const TextTokenizer *handle);
+</div>
+<div class="drawer">
+Description: Last error code, TTE_NONE when there is no error.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+void ttk_set_error(TextTokenizer *handle, TextTokenizerErrorType code, const char *message);
+</div>
+<div class="drawer">
+Description: Sets the error. Long messages are truncated to 255 characters.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<br />
+<b>TextDataset</b>
+<div class="string" >
+Holds the tokenized text. The last part of it (validation_fraction) is kept <br />
+apart as the validation split, which the model never trains on. <br />
+Batches are random windows of the text. The target is the input shifted by one <br />
+token, so the model learns to predict the next token. <br />
+<br />
+tokens: &nbsp;[The] [ fox] [ said] <br />
+input: &nbsp;&nbsp;[The] [ fox] <br />
+target: &nbsp;[ fox] [ said] <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+TextDatasetSplitType
+</div>
+<div class="drawer">
+typedef enum { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TSP_TRAIN = 0, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TSP_VALIDATION, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TSP_END <br />
+} TextDatasetSplitType; <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+TextDatasetErrorType / TextDatasetErrorMessage
+</div>
+<div class="drawer">
+typedef enum { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TDE_NONE = 0, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TDE_OUT_OF_MEMORY, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TDE_INVALID_ARGUMENT, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TDE_TOO_SMALL, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TDE_END <br />
+} TextDatasetErrorType; <br />
+<br />
+typedef struct { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;TextDatasetErrorType error_code; <br />
+&nbsp;&nbsp;&nbsp;&nbsp;char error_message[256]; <br />
+} TextDatasetErrorMessage; <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+TextDataset *tds_create(void);
+</div>
+<div class="drawer">
+Description: Creates an empty dataset. Returns NULL when out of memory.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+void tds_destroy(TextDataset *handle);
+</div>
+<div class="drawer">
+Description: Frees the dataset and its tokens. NULL does nothing.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool tds_set_tokens(TextDataset *handle, const int *tokens, size_t token_count, float validation_fraction);
+</div>
+<div class="drawer">
+Description: Copies tokens into the dataset. validation_fraction must be in [0, 1).<br />
+Fails with TDE_INVALID_ARGUMENT or TDE_OUT_OF_MEMORY.<br />
+<br />
+Example: <br />
+TextDataset *dataset = tds_create(); <br />
+tds_set_tokens(dataset, tokens, count, 0.1f); <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool tds_next_batch(TextDataset *handle, UtilRandom *random, TextDatasetSplitType split,
+int batch_size, int seq_length, int *inputs, int *targets);
+</div>
+<div class="drawer">
+Description: Fills inputs and targets with batch_size random windows of<br />
+seq_length tokens from the split. Each buffer needs batch_size * seq_length ints.<br />
+Fails with TDE_TOO_SMALL when the split is shorter than seq_length + 1 tokens.<br />
+<br />
+Example: <br />
+int inputs[16 * 64], targets[16 * 64]; <br />
+tds_next_batch(dataset, random, TSP_TRAIN, 16, 64, inputs, targets); <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+const TextDatasetErrorMessage *tds_get_error(const TextDataset *handle);
+</div>
+<div class="drawer">
+Description: Last error. The pointer is owned by the handle, do not free it.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+TextDatasetErrorType tds_get_error_code(const TextDataset *handle);
+</div>
+<div class="drawer">
+Description: Last error code, TDE_NONE when there is no error.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+void tds_set_error(TextDataset *handle, TextDatasetErrorType code, const char *message);
+</div>
+<div class="drawer">
+Description: Sets the error. Long messages are truncated to 255 characters.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<br />
+<b>ModelTransformer</b>
+<div class="string" >
+GPT style decoder-only transformer. The forward pass, backward pass and <br />
+AdamW optimizer are written by hand, with no libraries. <br />
+<br />
+For each position the model reads the tokens so far and outputs a <br />
+probability for every possible next token. Training nudges the weights <br />
+so the real next token gets a higher probability. <br />
+<br />
+token + position embedding <br />
+&nbsp;&nbsp;-&gt; layer_count x [ layer norm -&gt; causal self attention -&gt; + residual <br />
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;layer norm -&gt; MLP (4x, GELU) -&gt; + residual ] <br />
+&nbsp;&nbsp;-&gt; final layer norm -&gt; output head (shares the token embedding) -&gt; softmax <br />
+<br />
+The default size (2 layers, 4 heads, 64 channels, context 64, vocabulary 512) <br />
+has about 135k parameters and trains 1000 steps in about 10 seconds on 6 cores. <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+ModelTransformerConfiguration type
+</div>
+<div class="drawer">
+Description: Plain value type, the caller fills it in.<br />
+embedding_size must be divisible by head_count.<br />
+<br />
+typedef struct { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;int vocab_size; &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;// from ttk_get_vocab_size <br />
+&nbsp;&nbsp;&nbsp;&nbsp;int context_length; // longest input in tokens <br />
+&nbsp;&nbsp;&nbsp;&nbsp;int embedding_size; // channels per position <br />
+&nbsp;&nbsp;&nbsp;&nbsp;int layer_count; <br />
+&nbsp;&nbsp;&nbsp;&nbsp;int head_count; <br />
+} ModelTransformerConfiguration; <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+ModelTransformerErrorType / ModelTransformerErrorMessage
+</div>
+<div class="drawer">
+typedef enum { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;MTE_NONE = 0, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;MTE_OUT_OF_MEMORY, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;MTE_INVALID_ARGUMENT, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;MTE_INVALID_STATE, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;MTE_IO, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;MTE_BAD_FORMAT, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;MTE_END <br />
+} ModelTransformerErrorType; <br />
+<br />
+typedef struct { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;ModelTransformerErrorType error_code; <br />
+&nbsp;&nbsp;&nbsp;&nbsp;char error_message[256]; <br />
+} ModelTransformerErrorMessage; <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+ModelTransformer *mtr_create(const ModelTransformerConfiguration *configuration);
+</div>
+<div class="drawer">
+Description: Creates a model with all parameters set to zero. Call<br />
+mtr_init_weights or mtr_read_parameters next.<br />
+Returns NULL for an invalid configuration or when out of memory.<br />
+<br />
+Example: <br />
+ModelTransformerConfiguration configuration = { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;.vocab_size = ttk_get_vocab_size(tokenizer), <br />
+&nbsp;&nbsp;&nbsp;&nbsp;.context_length = 64, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;.embedding_size = 64, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;.layer_count = 2, <br />
+&nbsp;&nbsp;&nbsp;&nbsp;.head_count = 4 <br />
+}; <br />
+ModelTransformer *model = mtr_create(&amp;configuration); <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+void mtr_destroy(ModelTransformer *handle);
+</div>
+<div class="drawer">
+Description: Frees the model, gradients, optimizer state and activations.<br />
+NULL does nothing.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+void mtr_init_weights(ModelTransformer *handle, UtilRandom *random);
+</div>
+<div class="drawer">
+Description: GPT-2 style initialisation. Weights are random normal with standard<br />
+deviation 0.02 (residual projections scaled by 1 / sqrt(2 * layer_count)),<br />
+biases are 0 and layer norm weights are 1.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+const ModelTransformerConfiguration *mtr_get_configuration(const ModelTransformer *handle);
+</div>
+<div class="drawer">
+Description: Configuration the model was created with. Owned by the handle.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+size_t mtr_get_parameter_count(const ModelTransformer *handle);
+</div>
+<div class="drawer">
+Description: Total number of trainable floats.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool mtr_forward(ModelTransformer *handle, const int *inputs, const int *targets,
+int batch_size, int seq_length);
+</div>
+<div class="drawer">
+Description: Runs the model on batch_size * seq_length input tokens.<br />
+targets may be NULL for inference only. With targets, the loss is computed.<br />
+seq_length must be 1 - context_length.<br />
+<br />
+Note: the first call allocates activation memory for its batch_size. Later calls<br />
+may use the same or a smaller batch_size, otherwise they fail with<br />
+MTE_INVALID_ARGUMENT.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+float mtr_get_loss(const ModelTransformer *handle);
+</div>
+<div class="drawer">
+Description: Mean cross entropy loss of the last forward pass, or -1 when it had<br />
+no targets. A random model starts near ln(vocab_size).<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+void mtr_zero_grad(ModelTransformer *handle);
+</div>
+<div class="drawer">
+Description: Sets all parameter gradients to 0. Call before each mtr_backward,<br />
+unless you want to add up gradients over several batches.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool mtr_backward(ModelTransformer *handle);
+</div>
+<div class="drawer">
+Description: Backpropagation. Adds the gradients of the last forward pass.<br />
+Fails with MTE_INVALID_STATE when that forward pass had no targets.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+float mtr_clip_gradients(ModelTransformer *handle, float max_norm);
+</div>
+<div class="drawer">
+Description: Scales all gradients down so their combined length is at most<br />
+max_norm. This stops one bad batch from wrecking the weights.<br />
+Returns the length before clipping.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool mtr_update(ModelTransformer *handle, float learning_rate, float beta1, float beta2,
+float epsilon, float weight_decay);
+</div>
+<div class="drawer">
+Description: One AdamW optimizer step using the current gradients.<br />
+Fails with MTE_INVALID_STATE before the first mtr_backward.<br />
+<br />
+Example (one training step): <br />
+tds_next_batch(dataset, random, TSP_TRAIN, 16, 64, inputs, targets); <br />
+mtr_forward(model, inputs, targets, 16, 64); <br />
+mtr_zero_grad(model); <br />
+mtr_backward(model); <br />
+mtr_clip_gradients(model, 1.0f); <br />
+mtr_update(model, 3e-3f, 0.9f, 0.99f, 1e-8f, 0.01f); <br />
+printf("loss %f\n", mtr_get_loss(model)); <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+const float *mtr_predict(ModelTransformer *handle, const int *tokens, int token_count);
+</div>
+<div class="drawer">
+Description: Scores every possible next token after tokens. Returns vocab_size<br />
+logits (higher = more likely), owned by the handle and valid until the next<br />
+mtr_predict / mtr_sample call. Returns NULL on error.<br />
+<br />
+Uses the key / value cache: positions that match the previous call are not<br />
+recomputed. Appending tokens reuses everything, and an edit near the end only<br />
+recomputes from the first changed token. That makes it cheap to call on every<br />
+keystroke in an editor.<br />
+<br />
+Use it instead of mtr_sample when you need to choose the token yourself, e.g.<br />
+to only allow tokens that start with already typed text.<br />
+<br />
+Example (most likely next token): <br />
+const float *logits = mtr_predict(model, tokens, token_count); <br />
+int best = 0; <br />
+for (int i = 1; i &lt; vocab_size; i++) <br />
+&nbsp;&nbsp;&nbsp;&nbsp;if (logits[i] &gt; logits[best]) <br />
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;best = i; <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+int mtr_sample(ModelTransformer *handle, UtilRandom *random, const int *tokens, int token_count,
+float temperature);
+</div>
+<div class="drawer">
+Description: Predicts the token that comes after tokens (via mtr_predict) and<br />
+picks one. temperature &lt;= 0 picks the most likely token. Returns -1 on error.<br />
+<br />
+It keeps a key / value cache: when tokens share a start with the previous<br />
+call, only the rest is computed. Generating N tokens costs N single<br />
+token steps, not N full passes over the context (2000 tokens take ~0.1s).<br />
+Any other tokens array simply rebuilds the cache.<br />
+<br />
+Past context_length tokens the window jumps forward and keeps the newest half,<br />
+so the model always sees between context_length / 2 and context_length tokens.<br />
+<br />
+The cache is separate from the training activations, so sampling between<br />
+mtr_forward and mtr_backward is safe. Weight changes (mtr_update,<br />
+mtr_init_weights, mtr_read_parameters) clear the cache.<br />
+<br />
+Example: <br />
+for (int i = 0; i &lt; 100; i++) { <br />
+&nbsp;&nbsp;&nbsp;&nbsp;int next = mtr_sample(model, random, tokens, token_count, 0.8f); <br />
+&nbsp;&nbsp;&nbsp;&nbsp;tokens[token_count++] = next; <br />
+&nbsp;&nbsp;&nbsp;&nbsp;size_t length; <br />
+&nbsp;&nbsp;&nbsp;&nbsp;const char *bytes = ttk_decode(tokenizer, next, &amp;length); <br />
+&nbsp;&nbsp;&nbsp;&nbsp;fwrite(bytes, 1, length, stdout); <br />
+} <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool mtr_write(ModelTransformer *handle, FILE *file);
+</div>
+<div class="drawer">
+Description: Writes the header (magic, version, configuration) and all<br />
+parameters to an open file. Fails with MTE_IO.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool mtr_read_configuration(FILE *file, ModelTransformerConfiguration *configuration);
+</div>
+<div class="drawer">
+Description: Reads the header written by mtr_write. Returns false for a wrong<br />
+magic number or version. No handle exists yet, so there is no error message.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+bool mtr_read_parameters(ModelTransformer *handle, FILE *file);
+</div>
+<div class="drawer">
+Description: Reads the parameters that follow the header. Fails with MTE_IO.<br />
+<br />
+Example (load model.bin): <br />
+FILE *file = fopen("model.bin", "rb"); <br />
+TextTokenizer *tokenizer = ttk_create(); <br />
+ModelTransformerConfiguration configuration; <br />
+ttk_read(tokenizer, file); <br />
+mtr_read_configuration(file, &amp;configuration); <br />
+ModelTransformer *model = mtr_create(&amp;configuration); <br />
+mtr_read_parameters(model, file); <br />
+fclose(file); <br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+const ModelTransformerErrorMessage *mtr_get_error(const ModelTransformer *handle);
+</div>
+<div class="drawer">
+Description: Last error. The pointer is owned by the handle, do not free it.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+ModelTransformerErrorType mtr_get_error_code(const ModelTransformer *handle);
+</div>
+<div class="drawer">
+Description: Last error code, MTE_NONE when there is no error.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+void mtr_set_error(ModelTransformer *handle, ModelTransformerErrorType code, const char *message);
+</div>
+<div class="drawer">
+Description: Sets the error. Long messages are truncated to 255 characters.<br />
+</div>
+<!--------------------------------------------------------------------------->
+<br />
+<b>Prefixes</b><br />
+<!--------------------------------------------------------------------------->
+<div onClick="drawer_toggle(this)" class="button">
+Prefix table
+</div>
+<div class="drawer">
+UtilRandom &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;- urn_ <br />
+TextTokenizer &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;- ttk_ <br />
+TextTokenizerErrorType &nbsp;&nbsp;&nbsp;&nbsp;- TTE_ <br />
+TextDataset &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;- tds_ <br />
+TextDatasetSplitType &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;- TSP_ <br />
+TextDatasetErrorType &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;- TDE_ <br />
+ModelTransformer &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;- mtr_ <br />
+ModelTransformerErrorType - MTE_ <br />
+<br />
+Private (inside .c files): <br />
+TextTokenizerByteClass &nbsp;&nbsp;&nbsp;&nbsp;- TBC_ <br />
+</div>
+<!--------------------------------------------------------------------------->
+
+
+
+  </body>
+</html>
+
+<script>
+    function close_drawers()
+{
+    for (var i=0; i<document.body.childNodes.length; i++)
+        if (document.body.childNodes[i].className == 'drawer')
+            document.body.childNodes[i].hidden = true;
+}
+
+function drawer_toggle(self)
+{
+    var bool = self.nextElementSibling.hidden;
+
+    if (!bool){
+        if (self.nextElementSibling.className == 'drawer')
+            self.nextElementSibling.hidden = true;
+    } else {
+        if (self.nextElementSibling.className == 'drawer')
+            self.nextElementSibling.hidden = false;
+    }
+}
+
+window.addEventListener("load", function(){
+close_drawers();
+});
+
+</script>

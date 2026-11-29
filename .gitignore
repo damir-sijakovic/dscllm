@@ -1,0 +1,7 @@
+# Build output (build.sh recreates it)
+build/
+
+# Generated training data and trained models (prepare_corpus.sh / train recreate them)
+example/autocomplete/data/
+*.bin
+*.part
